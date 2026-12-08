@@ -1,0 +1,212 @@
+{
+  "id": "substackIngest",
+  "name": "Substack → Quarantine (daily)",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "nodes": [
+    {
+      "id": "n1",
+      "name": "Every morning 07:30",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "triggerAtHour": 7,
+              "triggerAtMinute": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "n2",
+      "name": "Run now (test)",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        200
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "n3",
+      "name": "Feeds",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        100
+      ],
+      "parameters": {
+        "jsCode": "// Feeds to watch. Add a line per Substack: name + its /feed URL.\n// Any Substack works: https://<name>.substack.com/feed or https://<custom-domain>/feed\nreturn [\n  { json: { name: \"Example newsletter\", url: \"https://example.substack.com/feed\" } },\n];"
+      }
+    },
+    {
+      "id": "n4",
+      "name": "Read RSS",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1.2,
+      "position": [
+        480,
+        100
+      ],
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "options": {}
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "n5",
+      "name": "Format notes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        100
+      ],
+      "parameters": {
+        "jsCode": "// Turns each recent RSS item into a note for 00 Quarantine/Articles (untrusted outside content).\nconst DAYS_BACK = 10; // only keep posts from the last N days\nconst cutoff = Date.now() - DAYS_BACK * 24 * 60 * 60 * 1000;\n\nfunction htmlToText(h) {\n  return (h || '')\n    .replace(/<(script|style)[\\s\\S]*?<\\/\\1>/gi, '')\n    .replace(/<br\\s*\\/?>/gi, '\\n')\n    .replace(/<h([1-6])[^>]*>/gi, (m, n) => '\\n' + '#'.repeat(Math.min(Number(n) + 1, 6)) + ' ')\n    .replace(/<li[^>]*>/gi, '- ')\n    .replace(/<blockquote[^>]*>/gi, '> ')\n    .replace(/<\\/(p|div|h[1-6]|li|blockquote|ul|ol)>/gi, '\\n\\n')\n    .replace(/<[^>]+>/g, '')\n    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')\n    .replace(/&quot;|&ldquo;|&rdquo;/g, '\"').replace(/&#39;|&#x27;|&rsquo;|&lsquo;/g, \"'\")\n    .replace(/&mdash;/g, '—').replace(/&ndash;/g, '–').replace(/&hellip;/g, '…')\n    .replace(/&#(\\d+);/g, (m, c) => String.fromCharCode(Number(c)))\n    .replace(/[ \\t]+\\n/g, '\\n').replace(/\\n{3,}/g, '\\n\\n').trim();\n}\nconst clean = s => (s || '').replace(/[\\\\/:*?\"<>|#^\\[\\]]/g, '').replace(/\\s+/g, ' ').trim();\nconst yaml = s => '\"' + (s || '').replace(/\\\\/g, '\\\\\\\\').replace(/\"/g, '\\\\\"') + '\"';\n\nconst out = [];\nconst items = $input.all();\nfor (let k = 0; k < items.length; k++) {\n  const j = items[k].json;\n  if (j.error || !j.link) continue;\n  const published = new Date(j.isoDate || j.pubDate || Date.now());\n  if (isNaN(published) || published.getTime() < cutoff) continue;\n\n  let source = 'Unknown source';\n  try { source = $('Feeds').itemMatching(k).json.name || source; } catch (e) {}\n  const date = published.toISOString().slice(0, 10);\n  const title = (j.title || 'Untitled').trim();\n  const body = htmlToText(j['content:encoded'] || j.content || j.contentSnippet || '');\n\n  const md = [\n    '---',\n    'type: article',\n    'source: ' + yaml(source),\n    'author: ' + yaml(j.creator || j.author || ''),\n    'published: ' + date,\n    'link: ' + j.link,\n    'status: new',\n    '---',\n    '# ' + title,\n    '',\n    '[Original post](' + j.link + ')',\n    '',\n    body || '_No text in feed. Open the original link._',\n    '',\n  ].join('\\n');\n\n  out.push({ json: {\n    link: j.link,\n    title,\n    fileName: (date + ' ' + clean(source) + ' - ' + clean(title)).slice(0, 150) + '.md',\n    md,\n  } });\n}\nreturn out;"
+      }
+    },
+    {
+      "id": "n6",
+      "name": "Skip already saved",
+      "type": "n8n-nodes-base.removeDuplicates",
+      "typeVersion": 2,
+      "position": [
+        960,
+        100
+      ],
+      "parameters": {
+        "operation": "removeItemsSeenInPreviousExecutions",
+        "dedupeValue": "={{ $json.link }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "n7",
+      "name": "Make markdown file",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        1200,
+        100
+      ],
+      "parameters": {
+        "operation": "toText",
+        "sourceProperty": "md",
+        "binaryPropertyName": "data",
+        "options": {
+          "fileName": "={{ $json.fileName }}"
+        }
+      }
+    },
+    {
+      "id": "n8",
+      "name": "Save to vault",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [
+        1440,
+        100
+      ],
+      "parameters": {
+        "operation": "write",
+        "fileName": "=/quarantine/Articles/{{ $binary.data.fileName }}",
+        "dataPropertyName": "data",
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Every morning 07:30": {
+      "main": [
+        [
+          {
+            "node": "Feeds",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run now (test)": {
+      "main": [
+        [
+          {
+            "node": "Feeds",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Feeds": {
+      "main": [
+        [
+          {
+            "node": "Read RSS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read RSS": {
+      "main": [
+        [
+          {
+            "node": "Format notes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format notes": {
+      "main": [
+        [
+          {
+            "node": "Skip already saved",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Skip already saved": {
+      "main": [
+        [
+          {
+            "node": "Make markdown file",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Make markdown file": {
+      "main": [
+        [
+          {
+            "node": "Save to vault",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {}
+}

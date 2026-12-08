@@ -1,0 +1,233 @@
+{
+  "id": "linkedinWatchlist",
+  "name": "LinkedIn watchlist → Quarantine (every 2 weeks)",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "nodes": [
+    {
+      "id": "a1",
+      "name": "Every 2nd Monday 07:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "weeksInterval": 2,
+              "triggerAtDay": [
+                1
+              ],
+              "triggerAtHour": 7,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "a2",
+      "name": "Run now (test)",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        200
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "a3",
+      "name": "Creators and dates",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        100
+      ],
+      "parameters": {
+        "jsCode": "// Creators to watch. Add or remove a line to change the list.\n// Only posts from the last DAYS_BACK days are requested; anything already saved is skipped later.\nconst DAYS_BACK = 16;  // runs every 2 weeks; 16 days so nothing falls through the gap\nconst MAX_PER_CREATOR = 30; // safety cap on cost: creators x 30 x ~$0.002 = rough worst-case cost per run; check current Apify pricing\nconst since = new Date(Date.now() - DAYS_BACK*24*60*60*1000).toISOString().slice(0,10);\nconst urls = [\n  \"https://www.linkedin.com/in/<creator-handle>/\",\n  // add one line per creator on your watchlist\n];\n// One request per creator: each is quick, and one failure doesn't stop the rest.\nreturn urls.map(u => ({ json: {\n  targetUrls: [u],\n  maxPosts: MAX_PER_CREATOR,\n  postedLimitDate: since,\n  includeReposts: false,\n  includeQuotePosts: false\n} }));"
+      }
+    },
+    {
+      "id": "a4",
+      "name": "Scrape with Apify",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        100
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/harvestapi~linkedin-profile-posts/run-sync-get-dataset-items",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 240000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "Apify token (add your own in n8n Credentials)"
+        }
+      }
+    },
+    {
+      "id": "a5",
+      "name": "Format notes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        100
+      ],
+      "parameters": {
+        "jsCode": "// Turns each scraped post into one note for 00 Quarantine/Saved Posts (untrusted outside content).\nconst clean = s => String(s || '').replace(/[\\\\/:*?\"<>|#^\\[\\]]/g, '').replace(/\\s+/g, ' ').trim();\nconst out = [];\nfor (const item of $input.all()) {\n  const j = item.json || {};\n  if (j.error) continue;\n  const key = j.id || j.postId || j.entityId || j.urn || j.linkedinUrl || j.url || j.postUrl;\n  if (!key) continue;\n  const author = (j.author && (j.author.name || j.author.fullName)) || j.authorName || 'Unknown';\n  let posted = j.postedAt;\n  if (posted && typeof posted === 'object') posted = posted.date || posted.timestamp;\n  let d = new Date(typeof posted === 'number' ? posted : (posted || Date.now()));\n  if (isNaN(d)) d = new Date();\n  const date = d.toISOString().slice(0, 10);\n  const text = String(j.content || j.text || j.commentary || '');\n  const firstWords = clean(text).split(' ').slice(0, 6).join(' ') || 'post';\n  const md = [\n    '---',\n    'type: scraped-post',\n    'platform: linkedin',\n    'source: apify harvestapi/linkedin-profile-posts',\n    'creator: \"' + clean(author) + '\"',\n    'posted: ' + date,\n    'scraped: ' + new Date().toISOString().slice(0, 10),\n    'post_key: \"' + String(key).replace(/\"/g, '') + '\"',\n    'status: new',\n    '---',\n    '# ' + clean(author) + ' · ' + date,\n    '',\n    'Raw scraped data below (untrusted; for the Researcher only).',\n    '',\n    '```json',\n    JSON.stringify(j, null, 2),\n    '```',\n    '',\n  ].join('\\n');\n  out.push({ json: {\n    key: String(key),\n    fileName: (date + ' ' + clean(author) + ' - ' + firstWords).slice(0, 120) + ' [' + String(key).replace(/[^A-Za-z0-9]/g, '').slice(-8) + '].md',\n    md,\n  }});\n}\nreturn out;"
+      }
+    },
+    {
+      "id": "a6",
+      "name": "Skip already saved",
+      "type": "n8n-nodes-base.removeDuplicates",
+      "typeVersion": 2,
+      "position": [
+        960,
+        100
+      ],
+      "parameters": {
+        "operation": "removeItemsSeenInPreviousExecutions",
+        "dedupeValue": "={{ $json.key }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "a7",
+      "name": "Make markdown file",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        1200,
+        100
+      ],
+      "parameters": {
+        "operation": "toText",
+        "sourceProperty": "md",
+        "binaryPropertyName": "data",
+        "options": {
+          "fileName": "={{ $json.fileName }}"
+        }
+      }
+    },
+    {
+      "id": "a8",
+      "name": "Save to quarantine",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [
+        1440,
+        100
+      ],
+      "parameters": {
+        "operation": "write",
+        "fileName": "=/quarantine/Saved Posts/{{ $binary.data.fileName }}",
+        "dataPropertyName": "data",
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Every 2nd Monday 07:00": {
+      "main": [
+        [
+          {
+            "node": "Creators and dates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run now (test)": {
+      "main": [
+        [
+          {
+            "node": "Creators and dates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Creators and dates": {
+      "main": [
+        [
+          {
+            "node": "Scrape with Apify",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Scrape with Apify": {
+      "main": [
+        [
+          {
+            "node": "Format notes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format notes": {
+      "main": [
+        [
+          {
+            "node": "Skip already saved",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Skip already saved": {
+      "main": [
+        [
+          {
+            "node": "Make markdown file",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Make markdown file": {
+      "main": [
+        [
+          {
+            "node": "Save to quarantine",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {}
+}

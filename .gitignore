@@ -1,0 +1,17 @@
+# Obsidian per-device state
+.obsidian/workspace.json
+.obsidian/workspace-mobile.json
+.DS_Store
+.trash/
+
+# Secrets never go in the repo
+.env
+.env.*
+*.key
+
+# Untrusted outside content stays out of the backup
+00 Quarantine/**
+!00 Quarantine/
+!00 Quarantine/Read Me First.md
+!00 Quarantine/*/
+!00 Quarantine/*/.gitkeep
